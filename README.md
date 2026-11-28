@@ -9,12 +9,13 @@ ad-mute mutes the TV during ad breaks in streaming apps on an Onn Google TV box.
 | YouTube | `com.google.android.youtube.tv` | The media session shows no ad. While YouTube plays, ad-mute captures the screen and looks for the word **Sponsored** in the ad overlay. |
 | Tubi | `com.tubitv` | The media session shows no ad. While Tubi plays, ad-mute captures the screen and looks for the words **This ad will end in** in the ad label at the top left. |
 | Google TV Freeplay | `com.google.android.apps.tv.launcherx` | Freeplay channels play in the Google TV home screen app, which has no media session. While the home screen app holds the audio focus, ad-mute captures the screen and looks for the countdown ring of the ad break at the top right. |
+| Netflix | `com.netflix.ninja` | The media session and the app log show no ad, and Netflix blocks screen captures. At each switch between the show and an ad break, the video drops to a low size for about 1 second. ad-mute reads these drops in the log of the video decoder of the box. A playback that starts at the beginning of an episode starts with an ad, so ad-mute mutes it until the first drop. |
 
 ## Files
 
 - `luckfox/`: the ad-mute program for the board, its settings file, and its start scripts. `luckfox/src` holds the Go source.
 - `Deploy-Luckfox.ps1`: installs or updates ad-mute on the board.
-- `ad-mute.ps1`: the same muting from a Windows PC, for tests. It does not check YouTube, Tubi or Google TV Freeplay.
+- `ad-mute.ps1`: the same muting from a Windows PC, for tests. It does not check YouTube, Tubi, Google TV Freeplay or Netflix.
 - `Capture-AdTest.ps1`: records the screen, media session and log of an app, to find the ad marker of a new app.
 
 ## Deploy to the Luckfox board
@@ -94,7 +95,7 @@ To restart ad-mute, run `/etc/init.d/S99ad-mute restart` on the board, or `syste
 
 ```text
 --- Deployed Wed Nov 25 20:14:58 UTC 2026
-2026/11/25 20:15:02 Watching com.cbs.ott, tv.pluto.android, com.google.android.youtube.tv, com.tubitv, com.google.android.apps.tv.launcherx on 192.168.1.154:5555
+2026/11/25 20:15:02 Watching com.cbs.ott, tv.pluto.android, com.google.android.youtube.tv, com.tubitv, com.google.android.apps.tv.launcherx, com.netflix.ninja on 192.168.1.154:5555
 2026/11/25 20:15:02 Connected to 192.168.1.154:5555
 2026/11/25 20:29:50 Ad started in tv.pluto.android: muted
 2026/11/25 20:32:20 Show resumed: unmuted
@@ -147,7 +148,7 @@ The box can go back to its old mode after a restart. Nobody tested this fix with
 ### The TV stays muted after the ad break
 
 - **The log shows `Show resumed: unmuted`:** The mute key is a toggle, and the toggle is out of step. This happens when you press the mute key yourself while ad-mute has the TV muted. Press the mute key once.
-- **The log shows no `Show resumed` line:** ad-mute still sees an ad. In Pluto TV, one ad log line keeps the ad state for up to 35 seconds. This covers an app that closes during an ad. If the TV stays muted longer, check what ad-mute sees.
+- **The log shows no `Show resumed` line:** ad-mute still sees an ad. In Pluto TV, one ad log line keeps the ad state for up to 35 seconds. This covers an app that closes during an ad. In Netflix, ad-mute unmutes at the latest 3 minutes after the start of the break. If the TV stays muted longer, check what ad-mute sees.
 
 ### The sound cuts out during the show
 
@@ -155,7 +156,13 @@ If the log shows an `Ad started` line during the show, ad-mute read the show as 
 
 ### Check what ad-mute sees
 
-Run these commands on the PC while the app plays. adb.exe must be connected to the box, with `adb connect <box IP>:<port>`.
+Run these commands in PowerShell on the PC while the app plays. First connect adb.exe to the box, with the IP address and port of the box:
+
+```powershell
+adb connect 192.168.1.154:5555
+```
+
+The text in double quotes runs on the box, so `grep` and `tail` come from the box. The PC needs only adb.exe.
 
 **Paramount+:**
 
@@ -219,9 +226,35 @@ These Freeplay cases have limits:
 - In the channel guide, the channel preview can play an ad with sound. The capture has no guide screen from an ad break, so it does not show if the guide has the ring.
 - The audio focus command works on the box. The time the ring takes to show and to hide at the start and the end of a break is not confirmed.
 
+**Netflix:**
+
+```powershell
+adb shell "dumpsys media_session | grep -A20 'package=com.netflix.ninja' | grep -m1 'state=PlaybackState'"
+adb shell "logcat -d -v time -e NeedResolutionChange -s VDA | tail -n 6"
+```
+
+- The first command must show `state=PLAYING(3)`. ad-mute reads the log only then. Right after the start of a playback, `position` shows where in the episode the playback started, in milliseconds. A value under 10 seconds means the beginning of the episode.
+- The second command shows the last changes of the video size. Netflix blocks screen captures, so this log holds the only marker. At each switch between the show and an ad break, the video drops to a low size for about 1 second, and then comes back:
+
+  ```text
+  11-28 13:58:17.019 I/VDA     (  415): [0##233]"[NeedResolutionChange] dpb(16->16),size(1920x1080->480x270)"
+  11-28 13:58:17.853 I/VDA     (  415): [0##233]"[NeedResolutionChange] dpb(16->16),size(480x270->1920x1080)"
+  ```
+
+- If a switch shows no such pair of lines, ad-mute misses the ad break, or stays muted after it. A new app version can make this change. Make a new capture with `Capture-AdTest.ps1`, and keep the log.
+
+These Netflix cases have limits:
+
+- A playback that starts at the beginning of an episode starts with an ad break. No drop marks the start of this break, so ad-mute mutes from the start of the playback until the first drop, for up to 90 seconds. Three captures show this break, each 30 seconds long. If such a playback has no ad first, ad-mute mutes the start of the show for up to 90 seconds. No capture shows this case.
+- A playback that resumes an episode, such as at 39 seconds, starts with no ad, so ad-mute does not mute it. One capture shows this.
+- A drop marks the start of a break and also its end, so ad-mute counts the drops. If ad-mute misses the drop at the end, it unmutes 3 minutes after the start of the break.
+- A drop less than 3 minutes after the last drop, or after the start of a playback, never starts a break. So a missed drop costs one ad break with sound, not a muted show.
+- A pause during an ad break counts as part of the break. If the break and the pause last more than 3 minutes together, ad-mute reads the drop at the end as the start of a new break. It then mutes the show for up to 3 minutes.
+- The marker comes from four captures with four drops in all. Other titles and seeks are not tested. The drop lines come from the Amlogic video decoder of the Onn box. Another box can write other lines, or none.
+
 ### Test from the PC
 
-`ad-mute.ps1` does the same checks from the PC and prints each event in its window. It does not check YouTube, Tubi or Google TV Freeplay. Stop ad-mute on the board first. Two copies send two mute key presses, which cancel each other out.
+`ad-mute.ps1` does the same checks from the PC and prints each event in its window. It does not check YouTube, Tubi, Google TV Freeplay or Netflix. Stop ad-mute on the board first. Two copies send two mute key presses, which cancel each other out.
 
 ```powershell
 ssh root@192.168.1.60 /etc/init.d/S99ad-mute stop

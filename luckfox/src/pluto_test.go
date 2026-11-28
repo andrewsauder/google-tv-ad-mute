@@ -22,7 +22,13 @@ type logLine struct {
 
 func loadPlutoLog(t *testing.T) []logLine {
 	t.Helper()
-	f, err := os.Open("testdata/plutotv-ad-lines.txt")
+	return loadLog(t, "testdata/plutotv-ad-lines.txt")
+}
+
+// loadLog reads a log in the "logcat -v time" format of a 2026 capture.
+func loadLog(t *testing.T, path string) []logLine {
+	t.Helper()
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}

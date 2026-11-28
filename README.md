@@ -17,6 +17,7 @@ ad-mute mutes the TV during ad breaks in streaming apps on an Onn Google TV box.
 - `Deploy-Luckfox.ps1`: installs or updates ad-mute on the board.
 - `ad-mute.ps1`: the same muting from a Windows PC, for tests. It does not check YouTube, Tubi, Google TV Freeplay or Netflix.
 - `Capture-AdTest.ps1`: records the screen, media session and log of an app, to find the ad marker of a new app.
+- `.github/workflows/test.yml`: runs the Go tests on each pull request and on each push to `main`.
 
 ## Deploy to the Luckfox board
 
@@ -62,6 +63,17 @@ The script asks the board for its machine type. To skip that SSH connection, add
   ```
 
   These variables stay set until you close the PowerShell window.
+
+### Run the tests
+
+GitHub runs the Go tests on each pull request, as the check **Go tests**. The branch rules of `main` require this check, so a pull request with a failed test cannot merge. To run the tests on the PC first, open a new PowerShell window in the repository folder, and run:
+
+```powershell
+cd luckfox\src
+go test ./...
+```
+
+Use a new window, or run the tests before the build commands. The build variables make `go test` build for the board, so the tests cannot run on the PC.
 
 ## Check that ad-mute works
 

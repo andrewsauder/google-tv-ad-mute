@@ -1,0 +1,28 @@
+# Runs the Go tests of ad-mute on each pull request and on each push to main.
+# To block a merge when the tests fail, make the "Go tests" check required
+# in the branch rules of main on GitHub.
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  go-test:
+    name: Go tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: luckfox/src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: luckfox/src/go.mod
+          # The module has no dependencies and no go.sum, so there is nothing to cache.
+          cache: false
+      - run: go test ./...

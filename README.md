@@ -9,7 +9,7 @@ ad-mute mutes the TV during ad breaks in streaming apps on an Onn Google TV box.
 | YouTube | `com.google.android.youtube.tv` | The media session shows no ad. While YouTube plays, ad-mute captures the screen and looks for the word **Sponsored** in the ad overlay. |
 | Tubi | `com.tubitv` | The media session shows no ad. While Tubi plays, ad-mute captures the screen and looks for the words **This ad will end in** in the ad label at the top left. |
 | Google TV Freeplay | `com.google.android.apps.tv.launcherx` | Freeplay channels play in the Google TV home screen app, which has no media session. While the home screen app holds the audio focus, ad-mute captures the screen and looks for the countdown ring of the ad break at the top right. |
-| Netflix | `com.netflix.ninja` | The media session and the app log show no ad, and Netflix blocks screen captures. At each switch between the show and an ad break, the video drops to a low size for about 1 second. ad-mute reads these drops in the log of the video decoder of the box. |
+| Netflix | `com.netflix.ninja` | The media session and the app log show no ad, and Netflix blocks screen captures. At each switch between the show and an ad break, the video drops to a low size for about 1 second. ad-mute reads these drops in the log of the video decoder of the box. A playback that starts at the beginning of an episode starts with an ad, so ad-mute mutes it until the first drop. |
 
 ## Files
 
@@ -233,7 +233,7 @@ adb shell "dumpsys media_session | grep -A20 'package=com.netflix.ninja' | grep 
 adb shell "logcat -d -v time -e NeedResolutionChange -s VDA | tail -n 6"
 ```
 
-- The first command must show `state=PLAYING(3)`. ad-mute reads the log only then.
+- The first command must show `state=PLAYING(3)`. ad-mute reads the log only then. Right after the start of a playback, `position` shows where in the episode the playback started, in milliseconds. A value under 10 seconds means the beginning of the episode.
 - The second command shows the last changes of the video size. Netflix blocks screen captures, so this log holds the only marker. At each switch between the show and an ad break, the video drops to a low size for about 1 second, and then comes back:
 
   ```text
@@ -245,11 +245,12 @@ adb shell "logcat -d -v time -e NeedResolutionChange -s VDA | tail -n 6"
 
 These Netflix cases have limits:
 
-- ad-mute does not mute an ad break at the start of a playback, such as the ads before an episode. No drop marks the start of such a break.
+- A playback that starts at the beginning of an episode starts with an ad break. No drop marks the start of this break, so ad-mute mutes from the start of the playback until the first drop, for up to 90 seconds. Three captures show this break, each 30 seconds long. If such a playback has no ad first, ad-mute mutes the start of the show for up to 90 seconds. No capture shows this case.
+- A playback that resumes an episode, such as at 39 seconds, starts with no ad, so ad-mute does not mute it. One capture shows this.
 - A drop marks the start of a break and also its end, so ad-mute counts the drops. If ad-mute misses the drop at the end, it unmutes 3 minutes after the start of the break.
 - A drop less than 3 minutes after the last drop, or after the start of a playback, never starts a break. So a missed drop costs one ad break with sound, not a muted show.
 - A pause during an ad break counts as part of the break. If the break and the pause last more than 3 minutes together, ad-mute reads the drop at the end as the start of a new break. It then mutes the show for up to 3 minutes.
-- The marker comes from two captures with three drops in all. Other titles and seeks are not tested. The drop lines come from the Amlogic video decoder of the Onn box. Another box can write other lines, or none.
+- The marker comes from four captures with four drops in all. Other titles and seeks are not tested. The drop lines come from the Amlogic video decoder of the Onn box. Another box can write other lines, or none.
 
 ### Test from the PC
 

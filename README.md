@@ -156,7 +156,13 @@ If the log shows an `Ad started` line during the show, ad-mute read the show as 
 
 ### Check what ad-mute sees
 
-Run these commands on the PC while the app plays. adb.exe must be connected to the box, with `adb connect <box IP>:<port>`.
+Run these commands in PowerShell on the PC while the app plays. First connect adb.exe to the box, with the IP address and port of the box:
+
+```powershell
+adb connect 192.168.1.154:5555
+```
+
+The text in double quotes runs on the box, so `grep` and `tail` come from the box. The PC needs only adb.exe.
 
 **Paramount+:**
 

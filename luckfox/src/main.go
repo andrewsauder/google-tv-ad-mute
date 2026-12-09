@@ -10,6 +10,7 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
@@ -116,8 +117,9 @@ func putLE(dst []byte, v *big.Int) {
 // ---------- ADB transport ----------
 
 type adbConn struct {
-	c      net.Conn
-	nextID uint32
+	c         net.Conn
+	nextID    uint32
+	encrypted bool // true after the TLS handshake of a Wireless debugging port
 }
 
 func (a *adbConn) send(cmd, arg0, arg1 uint32, data []byte) error {
@@ -159,15 +161,27 @@ func (a *adbConn) recv(timeout time.Duration) (message, error) {
 	return m, err
 }
 
-func dialADB(target string, key *rsa.PrivateKey) (*adbConn, error) {
+// dialADB connects to the ADB service at target. A plain ADB port checks the
+// RSA key with AUTH messages, and the TV shows the Allow prompt for a new key.
+// A Wireless debugging port asks for an encrypted connection with STLS. See
+// tls.go. tlsConf can be nil when target is a plain port.
+func dialADB(target string, key *rsa.PrivateKey, tlsConf *tls.Config) (*adbConn, error) {
 	c, err := net.DialTimeout("tcp", target, 5*time.Second)
 	if err != nil {
 		return nil, err
 	}
 	a := &adbConn{c: c, nextID: 1}
-	if err := a.send(cmdCNXN, adbVersion, maxData, []byte("host::\x00")); err != nil {
-		c.Close()
+	if err := a.handshake(key, tlsConf); err != nil {
+		a.Close()
 		return nil, err
+	}
+	return a, nil
+}
+
+// handshake runs the connect exchange, up to the CNXN message of the box.
+func (a *adbConn) handshake(key *rsa.PrivateKey, tlsConf *tls.Config) error {
+	if err := a.send(cmdCNXN, adbVersion, maxData, []byte("host::\x00")); err != nil {
+		return err
 	}
 	sentSig, sentPub := false, false
 	for {
@@ -177,37 +191,40 @@ func dialADB(target string, key *rsa.PrivateKey) (*adbConn, error) {
 		}
 		m, err := a.recv(wait)
 		if err != nil {
-			c.Close()
-			if sentPub {
-				return nil, fmt.Errorf("not authorised on the TV (did you tap Allow?): %w", err)
+			switch {
+			case sentPub:
+				return fmt.Errorf("not authorised on the TV (did you tap Allow?): %w", err)
+			case a.encrypted:
+				// In TLS 1.3, the box checks the key after the handshake of
+				// ad-mute ends, so a key that the TV does not trust shows here.
+				return fmt.Errorf("TV closed the encrypted connection (does it trust the ad-mute key?): %w", err)
 			}
-			return nil, err
+			return err
 		}
 		switch {
 		case m.cmd == cmdCNXN:
-			return a, nil
+			return nil
+		case m.cmd == cmdSTLS && !a.encrypted:
+			if err := a.startTLS(tlsConf); err != nil {
+				return err
+			}
 		case m.cmd == cmdAUTH && m.arg0 == authToken && !sentSig:
 			sig, err := rsa.SignPKCS1v15(nil, key, crypto.SHA1, m.data)
 			if err != nil {
-				c.Close()
-				return nil, err
+				return err
 			}
 			sentSig = true
-			err = a.send(cmdAUTH, authSignature, 0, sig)
-			if err != nil {
-				c.Close()
-				return nil, err
+			if err := a.send(cmdAUTH, authSignature, 0, sig); err != nil {
+				return err
 			}
 		case m.cmd == cmdAUTH && m.arg0 == authToken && !sentPub:
 			log.Printf("TV doesn't know this device yet. On the TV, tick 'Always allow' and tap Allow.")
 			sentPub = true
 			if err := a.send(cmdAUTH, authPublicKey, 0, androidPubKey(&key.PublicKey, "ad-mute@luckfox")); err != nil {
-				c.Close()
-				return nil, err
+				return err
 			}
 		default:
-			c.Close()
-			return nil, fmt.Errorf("unexpected ADB reply %08x during connect", m.cmd)
+			return fmt.Errorf("unexpected ADB reply %08x during connect", m.cmd)
 		}
 	}
 }
@@ -419,7 +436,8 @@ func screenShows(conn *adbConn, pkg string, onScreen func(img image.Image) bool)
 // ---------- ad muting ----------
 
 func main() {
-	target := flag.String("target", "", "Onn box address, e.g. 192.168.1.50:5555 (required)")
+	target := flag.String("target", "", "IP address of the Onn box, with the first port to try, e.g. 192.168.1.50:5555 (required). "+
+		"If that port refuses the connection, ad-mute looks for the Wireless debugging port of the box.")
 	pkgs := flag.String("package", "com.cbs.ott,"+plutoPackage+","+youTubePackage+","+tubiPackage+","+freeplayPackage+","+netflixPackage,
 		"comma-separated app packages to watch (Paramount+ is com.cbs.ott, Pluto TV is "+plutoPackage+
 			", YouTube is "+youTubePackage+", Tubi is "+tubiPackage+
@@ -449,10 +467,21 @@ func main() {
 		fmt.Fprintln(os.Stderr, "ad-mute: -package needs at least one app package")
 		os.Exit(2)
 	}
+	host, port, err := net.SplitHostPort(*target)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ad-mute: -target %q: %v\n", *target, err)
+		os.Exit(2)
+	}
 	key, err := loadOrCreateKey(*keyPath)
 	if err != nil {
 		log.Fatalf("ADB key: %v", err)
 	}
+	tlsConf, err := adbTLSConfig(key)
+	if err != nil {
+		log.Fatalf("ADB key: %v", err)
+	}
+	finder := &portFinder{host: host, mdns: mdnsPort, first: scanFirst, last: scanLast, every: scanEvery}
+	tv := newBox(host, port, key, tlsConf, finder.find)
 
 	var conn *adbConn
 	muted, showCount := false, 0
@@ -479,14 +508,18 @@ func main() {
 		}
 
 		if conn == nil {
-			c, err := dialADB(*target, key)
+			c, err := tv.connect()
 			if err != nil {
 				log.Printf("Can't reach Onn box: %v (retrying in 5s)", err)
 				time.Sleep(5 * time.Second)
 				continue
 			}
 			conn = c
-			log.Printf("Connected to %s", *target)
+			mode := "plain ADB"
+			if conn.encrypted {
+				mode = "encrypted ADB"
+			}
+			log.Printf("Connected to %s (%s)", tv.addr(), mode)
 		}
 
 		app, err := adApp(conn, detectors)

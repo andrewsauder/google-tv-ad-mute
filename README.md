@@ -25,12 +25,12 @@ ad-mute mutes the TV during ad breaks in streaming apps on an Onn Google TV box.
 
 - **PC:** Windows 10 or later with the OpenSSH client. If `ssh` does not run, add **OpenSSH Client** in **Settings** > **System** > **Optional features**.
 - **Board:** The Luckfox board is on your network, and you can log in to it over SSH (secure shell) as `root`.
-- **Onn box:** Debugging over the network is on in **Developer options**. You know the IP address and port of the box.
+- **Onn box:** **Wireless debugging** is on in **Developer options**. You know the IP address of the box. The **Wireless debugging** screen shows it.
 
 ### Steps
 
 1. Open `luckfox\ad-mute.conf` in a text editor.
-2. Set `ONN_TARGET` to the IP address and port of the Onn box, such as `"192.168.1.154:5555"`.
+2. Set `ONN_TARGET` to the IP address of the Onn box and the first port to try, such as `"192.168.1.154:5555"`. Without a port, ad-mute tries port 5555 first. If the port refuses the connection, ad-mute looks for the **Wireless debugging** port by itself. See [After a restart of the box](#after-a-restart-of-the-box).
 3. Optional: change `PACKAGE`. It lists the apps to watch, separated by commas.
 4. Save the file.
 5. Open a PowerShell window in the repository folder.
@@ -41,7 +41,7 @@ ad-mute mutes the TV during ad breaks in streaming apps on an Onn Google TV box.
    ```
 
 7. Enter the board password at each prompt. The script makes up to three SSH connections.
-8. On the first deploy, look at the TV. On the prompt, tick **Always allow** and select **Allow**. You have 90 seconds.
+8. On the first deploy, the TV must trust the key of the board. See [Let the TV trust the board](#let-the-tv-trust-the-board).
 9. Read the end of the output. It shows the last log lines and `ad-mute (arm32 build) runs on root@192.168.1.60.`
 
 The deploy replaces the program, the settings file and the start script on the board. It then restarts ad-mute. It never changes `/etc/ad-mute` on the board. That folder holds the ADB key that the TV trusts, so the TV does not ask again on later deploys.
@@ -108,7 +108,7 @@ To restart ad-mute, run `/etc/init.d/S99ad-mute restart` on the board, or `syste
 ```text
 --- Deployed Wed Nov 25 20:14:58 UTC 2026
 2026/11/25 20:15:02 Watching com.cbs.ott, tv.pluto.android, com.google.android.youtube.tv, com.tubitv, com.google.android.apps.tv.launcherx, com.netflix.ninja on 192.168.1.154:5555
-2026/11/25 20:15:02 Connected to 192.168.1.154:5555
+2026/11/25 20:15:02 Connected to 192.168.1.154:5555 (plain ADB)
 2026/11/25 20:29:50 Ad started in tv.pluto.android: muted
 2026/11/25 20:32:20 Show resumed: unmuted
 ```
@@ -123,31 +123,67 @@ To restart ad-mute, run `/etc/init.d/S99ad-mute restart` on the board, or `syste
 | Message | Meaning | What to do |
 | --- | --- | --- |
 | `Watching <apps> on <address>` | ad-mute started. | Nothing. |
-| `Connected to <address>` | ad-mute reached the Onn box. | Nothing. |
+| `Connected to <address> (encrypted ADB)` | ad-mute reached the Onn box on its **Wireless debugging** port. | Nothing. |
+| `Connected to <address> (plain ADB)` | ad-mute reached the Onn box on a plain ADB port, such as the port that `adb tcpip 5555` opens. | Nothing. |
+| `Found ADB on port <port> of <IP address> (mDNS)` | The last port refused the connection, and the box announced its new **Wireless debugging** port. | Nothing. |
+| `Found ADB on port <port> of <IP address> (port scan)` | The last port refused the connection, and a scan found the new **Wireless debugging** port. | Nothing. |
 | `Ad started in <app>: muted` | ad-mute found an ad and sent the mute key. | Nothing. |
 | `Show resumed: unmuted` | The ad break ended, and ad-mute sent the mute key again. | Nothing. |
 | `Stopped while muted: unmuted.` | ad-mute stopped during an ad, and it unmuted the TV first. | Nothing. |
 | `Creating new ADB key at /etc/ad-mute/adbkey` | ad-mute has no key yet, so the TV must allow the board. | Watch the TV for the prompt. |
 | `TV doesn't know this device yet. ...` | The TV shows a prompt to allow the board. ad-mute waits 90 seconds. | On the TV, tick **Always allow** and select **Allow**. |
 | `Can't reach Onn box: not authorised on the TV ...` | Nobody allowed the board within 90 seconds. ad-mute tries again after 5 seconds. | Allow the board on the next prompt. |
-| `Can't reach Onn box: dial tcp ...: connect: connection refused` | The box answers, but no ADB service listens on that port. The port changed, or debugging is off. | Check the IP address and port on the box. Update `ONN_TARGET`, and deploy again. |
-| `Can't reach Onn box: dial tcp ...: i/o timeout` | Nothing answers at that address. The box is off, or its IP address changed. | Turn on the box, or update `ONN_TARGET` and deploy again. |
-| `Can't reach Onn box: unexpected ADB reply 534c5453 during connect` | The box asks for an encrypted (TLS) connection. ad-mute supports only plain ADB. | See [Fix an encrypted connection](#fix-an-encrypted-connection). |
+| `Can't reach Onn box: dial tcp ...: connect: connection refused. No other ADB port answers. ...` | The box is on, but no ADB service answers on any port. The box turns off **Wireless debugging** at each restart. | On the TV, turn on **Wireless debugging**. See [After a restart of the box](#after-a-restart-of-the-box). |
+| `Can't reach Onn box: dial tcp ...: i/o timeout` | Nothing answers at that address. The box is off, or its IP address changed. ad-mute looks for a new port only when the box answers. | Turn on the box, or update `ONN_TARGET` and deploy again. |
+| `Can't reach Onn box: TV closed the encrypted connection (does it trust the ad-mute key?) ...` | The **Wireless debugging** port refused the key of the board. This port shows no prompt. | See [Let the TV trust the board](#let-the-tv-trust-the-board). |
+| `Can't reach Onn box: TLS handshake: ...` | The encrypted connection to the **Wireless debugging** port failed. | Save the log line. A fix of ad-mute needs it. |
 | `Lost connection: ...` | The connection to the box dropped. ad-mute connects again at the next check. | Nothing, unless the line repeats. Then look for a `Can't reach` line. |
 | `Can't read the screen capture, so ads in <app> stay unmuted: ...` | The box sent a screen capture that ad-mute cannot decode. ad-mute counts it as no ad. It writes the line again only after a good capture. | Check the screen capture of the app. See [Check what ad-mute sees](#check-what-ad-mute-sees). |
 | `ad-mute: -target is required (Onn box IP:port)` | `ONN_TARGET` in `/etc/ad-mute.conf` is empty. | Set `ONN_TARGET`, and deploy again. |
 | `Watching ...` repeats every few seconds | ad-mute stops right after it starts, and the start script starts it again. | Read the line before each `Watching` line for the cause. |
 
-### Fix an encrypted connection
+### After a restart of the box
 
-The message `unexpected ADB reply 534c5453` means the box sent `STLS`, a request for an encrypted connection. The **Wireless debugging** port does this. Switch the box to plain ADB over the network:
+The box turns off **Wireless debugging** at each restart. When you turn it on again, the box picks a new port. ad-mute finds the new port by itself. You need only these steps:
 
-1. On the PC, connect adb.exe to the box with `adb connect <box IP>:<port>`.
-2. Run `adb tcpip 5555`.
-3. Set `ONN_TARGET` to `<box IP>:5555`.
-4. Deploy again.
+1. On the TV, open **Settings** > **System** > **Developer options**.
+2. Turn on **Wireless debugging**.
 
-The box can go back to its old mode after a restart. Nobody tested this fix with ad-mute yet.
+When the last port refuses the connection, ad-mute first tries the port in `ONN_TARGET` again. Then it looks for the new port in two ways:
+
+1. ad-mute asks the network for the ADB service of the box over mDNS (multicast DNS). With mDNS, devices announce their services on the local network. ad-mute waits up to 2 seconds for the answer.
+2. If no answer comes, ad-mute scans ports 32768 to 65535 of the box. It scans at most once a minute.
+
+The log then shows lines such as these:
+
+```text
+2026/12/09 19:04:11 Can't reach Onn box: dial tcp 192.168.1.154:41923: connect: connection refused. No other ADB port answers. Turn on Wireless debugging on the TV (retrying in 5s)
+2026/12/09 19:04:20 Found ADB on port 37851 of 192.168.1.154 (mDNS)
+2026/12/09 19:04:20 Connected to 192.168.1.154:37851 (encrypted ADB)
+```
+
+ad-mute keeps the new port in memory only. After a restart of ad-mute, it tries the port in `ONN_TARGET` first.
+
+These cases have limits:
+
+- ad-mute looks for a port only when the box refuses the connection. While the box is off, or at a new IP address, nothing answers, so ad-mute does not look. To keep the IP address of the box the same, reserve it in your router.
+- mDNS works only when the board and the box are on the same local network. Without mDNS, the scan still finds the port.
+- A scan makes one connection attempt to each of about 32,800 ports. It takes a few seconds when the box refuses closed ports at once. It takes up to about 90 seconds when the box ignores them. ad-mute does not check for ads during a scan, but it has no connection then anyway.
+- The encrypted connection, the mDNS lookup and the scan are not tested on the Onn box yet. The tests use a fake box.
+
+### Let the TV trust the board
+
+On the **Wireless debugging** port, the TV shows no **Allow** prompt. The port accepts only a key that the TV trusts already. The TV learns a key from the prompt on a plain ADB port. Open a plain port from the PC for the first connection:
+
+1. On the PC, connect adb.exe to the box with `adb connect <box IP>:<port>`. Use the port from the **Wireless debugging** screen.
+2. Run `adb tcpip 5555`. The box then also accepts plain ADB on port 5555, until its next restart.
+3. Check that `ONN_TARGET` ends in `:5555`. If it does not, change it, and deploy again.
+4. Look at the TV. ad-mute tries port 5555 within a few seconds.
+5. On the prompt, tick **Always allow** and select **Allow**. You have 90 seconds.
+
+The ADB service of the box checks both ports against one list of trusted keys, so the key then also works on the **Wireless debugging** port. This is not confirmed on the Onn box. The key stays in `/etc/ad-mute` on the board, so later deploys need no prompt.
+
+If the `does it trust the ad-mute key` message comes back after a restart of the box, the encrypted port does not accept the key. Then repeat steps 1 and 2 after each restart of the box. ad-mute uses port 5555 while it is open.
 
 ## When ad-mute misses an ad or stays muted
 
@@ -168,10 +204,10 @@ If the log shows an `Ad started` line during the show, ad-mute read the show as 
 
 ### Check what ad-mute sees
 
-Run these commands in PowerShell on the PC while the app plays. First connect adb.exe to the box, with the IP address and port of the box:
+Run these commands in PowerShell on the PC while the app plays. First connect adb.exe to the box, with the IP address and port from the **Wireless debugging** screen:
 
 ```powershell
-adb connect 192.168.1.154:5555
+adb connect 192.168.1.154:37851
 ```
 
 The text in double quotes runs on the box, so `grep` and `tail` come from the box. The PC needs only adb.exe.

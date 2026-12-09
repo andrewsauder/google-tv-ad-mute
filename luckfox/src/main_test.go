@@ -65,7 +65,7 @@ func TestProtocolAgainstFakeTV(t *testing.T) {
 			d.recv(5e9) // CLSE
 		}
 	}()
-	a, err := dialADB(ln.Addr().String(), key)
+	a, err := dialADB(ln.Addr().String(), key, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

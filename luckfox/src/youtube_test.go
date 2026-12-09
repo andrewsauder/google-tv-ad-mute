@@ -166,7 +166,7 @@ func fakeTV(t *testing.T, reply func(service string) []byte) *adbConn {
 			d.recv(5e9) // CLSE
 		}
 	}()
-	conn, err := dialADB(ln.Addr().String(), key)
+	conn, err := dialADB(ln.Addr().String(), key, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

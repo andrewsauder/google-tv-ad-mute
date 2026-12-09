@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -491,8 +492,21 @@ func main() {
 		return err
 	}
 
+	// While ad-mute has no connection, it has nothing to unmute, so a stop
+	// signal ends it at once. A connect attempt can take 90 seconds, such as
+	// the wait for Allow on the TV or a port scan. The start script must not
+	// start a second copy while the first one waits.
+	var connecting atomic.Bool
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		sig := <-signals
+		if connecting.Load() {
+			os.Exit(0)
+		}
+		stop <- sig
+	}()
 
 	log.Printf("Watching %s on %s", strings.Join(names, ", "), *target)
 	tick := time.NewTicker(*interval)
@@ -508,6 +522,7 @@ func main() {
 		}
 
 		if conn == nil {
+			connecting.Store(true)
 			c, err := tv.connect()
 			if err != nil {
 				log.Printf("Can't reach Onn box: %v (retrying in 5s)", err)
@@ -515,6 +530,7 @@ func main() {
 				continue
 			}
 			conn = c
+			connecting.Store(false)
 			mode := "plain ADB"
 			if conn.encrypted {
 				mode = "encrypted ADB"
